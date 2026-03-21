@@ -11,6 +11,13 @@ const TASK_MANAGER_ABI = [
   "function settleTaskFromBackend(uint256 taskId, uint256[] agentIds, uint256[] payouts, uint256[] qualityScoresBps, bool[] successFlags, bytes32[] paymentRefs) external",
 ];
 
+/** X402PaymentRegistry — attestation-only; registrar must equal PRIVATE_KEY (orchestrator). */
+const X402_REGISTRY_ABI = [
+  "function recordPayments(bytes32[] paymentRefs, address[] recipients, uint256[] amounts, uint256 taskId, uint256[] agentIds, string networkLabel) external",
+  "function recordPayment(bytes32 paymentRef, address recipient, uint256 amount, uint256 taskId, uint256 agentId, string networkLabel) external",
+  "function registrar() view returns (address)",
+];
+
 // AgentRegistry.Agent — must match Solidity struct order (includes completedTasks before reputationScore).
 const AGENT_AGENT_TUPLE =
   "tuple(uint256 id, address wallet, string name, string skill, uint256 pricePerTask, uint256 completedTasks, uint256 reputationScore, bool active)";
@@ -375,6 +382,30 @@ async function queryAgentRegistryEvents(agentId, opts = {}) {
   };
 }
 
+/**
+ * Emit PaymentRecorded events on the optional X402 registry (same refs as TaskManager settlement).
+ * No-op if X402_PAYMENT_REGISTRY_ADDRESS is unset or rows empty.
+ * @param {{ paymentRefs: string[], recipients: string[], amounts: (bigint|number|string)[], taskId: bigint|number|string, agentIds: (number|string)[], networkLabel: string }} p
+ */
+async function recordX402PaymentsBatch(p) {
+  const address = (process.env.X402_PAYMENT_REGISTRY_ADDRESS || "").trim();
+  if (!address || p.paymentRefs.length === 0) {
+    return null;
+  }
+
+  const reg = new ethers.Contract(address, X402_REGISTRY_ABI, getSigner());
+  const tx = await reg.recordPayments(
+    p.paymentRefs.map((r) => (typeof r === "string" ? r : ethers.hexlify(r))),
+    p.recipients,
+    p.amounts.map((a) => BigInt(a)),
+    BigInt(p.taskId),
+    p.agentIds.map((id) => BigInt(id)),
+    p.networkLabel,
+  );
+  const receipt = await tx.wait(1);
+  return { txHash: tx.hash, blockNumber: receipt.blockNumber };
+}
+
 /** Optional: ensure backend signer matches TaskManager.orchestrator() */
 async function assertSignerIsOrchestrator() {
   const tm = getTaskManager();
@@ -408,5 +439,6 @@ module.exports = {
   updateAgentOnChain,
   queryAgentRegistryEvents,
   makeX402PaymentRef,
+  recordX402PaymentsBatch,
   assertSignerIsOrchestrator,
 };
