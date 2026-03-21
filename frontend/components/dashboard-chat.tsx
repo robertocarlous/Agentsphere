@@ -8,6 +8,75 @@ import { parseAbi } from "viem";
 
 type ChatMessage = { role: "user" | "assistant"; text: string };
 
+function renderTextWithLinks(text: string) {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const lines = text.split("\n");
+  return lines.map((line, idx) => {
+    const parts = line.split(urlRegex);
+    return (
+      <p key={`line-${idx}`} className="whitespace-pre-wrap">
+        {parts.map((part, i) => {
+          if (/^https?:\/\//.test(part)) {
+            const label = formatLinkLabel(part);
+            return (
+              <a
+                key={`part-${idx}-${i}`}
+                href={part}
+                target="_blank"
+                rel="noreferrer"
+                className="text-indigo-300 underline underline-offset-2 hover:text-indigo-200"
+              >
+                {label}
+              </a>
+            );
+          }
+          return <span key={`part-${idx}-${i}`}>{part}</span>;
+        })}
+      </p>
+    );
+  });
+}
+
+function formatLinkLabel(url: string): string {
+  const txMatch = url.match(/\/tx\/(0x[a-fA-F0-9]{64})$/);
+  if (txMatch) {
+    const h = txMatch[1];
+    return `${h.slice(0, 8)}...${h.slice(-6)}`;
+  }
+  return url;
+}
+
+function buildAgentRegistrationMessage(chat: {
+  reply?: string;
+  intent?: string;
+  data?: unknown;
+}): string {
+  if (chat.intent !== "register_agent" || !chat.data || typeof chat.data !== "object") {
+    return chat.reply || "No response.";
+  }
+  const data = chat.data as {
+    ok?: boolean;
+    message?: string;
+    agentId?: string;
+    name?: string;
+    skill?: string;
+    pricePerTask?: string;
+    wallet?: string;
+    txHash?: string;
+  };
+  if (!data.ok) return chat.reply || "Agent registration failed.";
+  const txUrl = data.txHash ? `https://testnet.snowtrace.io/tx/${data.txHash}` : null;
+  return [
+    data.message || "Agent registered on-chain.",
+    `Agent ID: ${data.agentId ?? "-"}`,
+    `Name: ${data.name ?? "-"}`,
+    `Skill: ${data.skill ?? "-"}`,
+    `Price per task: ${data.pricePerTask ?? "-"}`,
+    `Wallet: ${data.wallet ?? "-"}`,
+    txUrl ? `Transaction: ${txUrl}` : "Transaction: -",
+  ].join("\n");
+}
+
 function buildFinalAnswer(task: BackendTaskRecord): string | null {
   const subtasks = task.subtasks ?? {};
   const research = subtasks.research?.output as { research?: string } | undefined;
@@ -50,6 +119,8 @@ export function DashboardChat() {
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [task, setTask] = useState<BackendTaskRecord | null>(null);
+  const [x402RegistryTxHash, setX402RegistryTxHash] = useState<string | null>(null);
+  const [x402RegistryError, setX402RegistryError] = useState<string | null>(null);
   const [showPreflightModal, setShowPreflightModal] = useState(false);
   const [requiredCost, setRequiredCost] = useState<string | null>(null);
 
@@ -108,7 +179,7 @@ export function DashboardChat() {
           message: prompt.trim(),
           wallet_address: address,
         });
-        setMessages((prev) => [...prev, { role: "assistant", text: chat.reply || "No response." }]);
+        setMessages((prev) => [...prev, { role: "assistant", text: buildAgentRegistrationMessage(chat) }]);
       } else {
         if (!address) {
           setMessages((prev) => [
@@ -161,6 +232,8 @@ export function DashboardChat() {
         const executed = await executeTask({ chainTaskId: taskId, prompt: prompt.trim() });
         const latest = executed.task ?? (await getTaskStatus(taskId));
         setTask(latest);
+        setX402RegistryTxHash(executed.x402RegistryTxHash ?? null);
+        setX402RegistryError(executed.x402RegistryError ?? null);
         const finalAnswer = buildFinalAnswer(latest);
         setMessages((prev) => [
           ...prev,
@@ -206,7 +279,7 @@ export function DashboardChat() {
                 m.role === "user" ? "ml-auto bg-indigo-500/30 text-indigo-50" : "bg-white/10 text-slate-100"
               }`}
             >
-              {m.text}
+              {renderTextWithLinks(m.text)}
             </div>
           ))}
         </div>
@@ -294,6 +367,38 @@ export function DashboardChat() {
                 );
               })()}
             </li>
+            <li className="rounded-lg bg-black/20 p-2.5">
+              X402 Registry:{" "}
+              {(() => {
+                const r =
+                  (task as any)?.x402Registry?.txHash ||
+                  (task as any)?.x402RegistryTxHash ||
+                  x402RegistryTxHash ||
+                  null;
+                if (!r) return "-";
+                const href = `https://testnet.snowtrace.io/tx/${r}`;
+                const label = `${String(r).slice(0, 10)}...${String(r).slice(-8)}`;
+                return (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-300 underline underline-offset-2 hover:text-indigo-200"
+                  >
+                    {label}
+                  </a>
+                );
+              })()}
+            </li>
+            {(() => {
+              const err =
+                (task as any)?.x402Registry?.error || (task as any)?.x402RegistryError || x402RegistryError;
+              if (!err) return null;
+              const userErr = String(err).includes("Unauthorized")
+                ? "Configuration issue: registry registrar does not match service wallet."
+                : "Registry attestation unavailable for this run.";
+              return <li className="rounded-lg bg-black/20 p-2.5 text-amber-300">X402 note: {userErr}</li>;
+            })()}
           </ul>
         </div>
 
