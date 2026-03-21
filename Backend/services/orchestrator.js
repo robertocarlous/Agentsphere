@@ -7,6 +7,7 @@ const {
   settleTaskFromBackend,
   getAgentOnChain,
   makeX402PaymentRef,
+  recordX402PaymentsBatch,
   assertSignerIsOrchestrator,
 } = require("./contractService");
 
@@ -106,6 +107,8 @@ async function executeChainTask({ chainTaskId, prompt }) {
     const qualityScoresBps = [];
     const successFlags = [];
     const paymentRefs = [];
+    /** Successful rows only — for X402PaymentRegistry.recordPayments */
+    const x402Batch = [];
 
     const x402Network = process.env.X402_NETWORK_LABEL || "fuji";
 
@@ -160,6 +163,12 @@ async function executeChainTask({ chainTaskId, prompt }) {
         paymentRefs.push(ref);
 
         sub.x402 = { paymentId, paymentRef: ref };
+        x402Batch.push({
+          paymentRef: ref,
+          recipient: onchain.wallet,
+          amount: price,
+          agentId: aid,
+        });
       } catch (err) {
         sub.status = "FAILED";
         sub.error = err?.message || String(err);
@@ -199,10 +208,34 @@ async function executeChainTask({ chainTaskId, prompt }) {
     record.status = "COMPLETED";
     record.finishedAt = new Date().toISOString();
 
+    let x402Registry = null;
+    if (
+      (process.env.X402_PAYMENT_REGISTRY_ADDRESS || "").trim() &&
+      process.env.X402_RECORD_PAYMENTS !== "false" &&
+      x402Batch.length > 0
+    ) {
+      try {
+        x402Registry = await recordX402PaymentsBatch({
+          paymentRefs: x402Batch.map((r) => r.paymentRef),
+          recipients: x402Batch.map((r) => r.recipient),
+          amounts: x402Batch.map((r) => r.amount),
+          taskId: chainTaskId,
+          agentIds: x402Batch.map((r) => r.agentId),
+          networkLabel: x402Network,
+        });
+      } catch (e) {
+        console.error("[orchestrator] X402 registry recordPayments failed:", e?.message || e);
+        x402Registry = { error: e?.message || String(e) };
+      }
+    }
+    record.x402Registry = x402Registry;
+
     return {
       chainTaskId: idKey,
       status: record.status,
       settlementTxHash: settle.txHash,
+      x402RegistryTxHash: x402Registry?.txHash ?? null,
+      x402RegistryError: x402Registry?.error ?? null,
     };
   } catch (err) {
     record.status = "FAILED";

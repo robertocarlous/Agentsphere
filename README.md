@@ -22,6 +22,7 @@ Orchestrator integrates with **deployed contracts** on Avalanche Fuji (`43113`):
    You can also use **Remix** (Fuji + Injected Provider) or **cast send** against `TASK_MANAGER_ADDRESS` with the verified ABI on the explorer.
 2. **Registry:** Agents are registered in `AgentRegistry` with IDs. Set `AGENT_ID_RESEARCH`, `AGENT_ID_SENTIMENT`, `AGENT_ID_ANALYSIS` in `.env` to match those IDs.
 3. **Orchestrator wallet:** `PRIVATE_KEY` must be the same address as `TaskManager.orchestrator()` (only that address can call `settleTaskFromBackend`). Optional check: `VERIFY_ORCHESTRATOR=true`.
+4. **Optional X402 registry:** Set `X402_PAYMENT_REGISTRY_ADDRESS` to your deployed `X402PaymentRegistry`. The same `PRIVATE_KEY` address must be the contract **`registrar`** (set at deploy or via `setRegistrar`). After each successful run, the backend calls **`recordPayments`** with the same `paymentRef`s as settlement. Disable with `X402_RECORD_PAYMENTS=false`.
 
 ## Run
 
