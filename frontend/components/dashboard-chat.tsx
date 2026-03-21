@@ -119,6 +119,8 @@ export function DashboardChat() {
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [task, setTask] = useState<BackendTaskRecord | null>(null);
+  const [x402RegistryTxHash, setX402RegistryTxHash] = useState<string | null>(null);
+  const [x402RegistryError, setX402RegistryError] = useState<string | null>(null);
   const [showPreflightModal, setShowPreflightModal] = useState(false);
   const [requiredCost, setRequiredCost] = useState<string | null>(null);
 
@@ -230,6 +232,8 @@ export function DashboardChat() {
         const executed = await executeTask({ chainTaskId: taskId, prompt: prompt.trim() });
         const latest = executed.task ?? (await getTaskStatus(taskId));
         setTask(latest);
+        setX402RegistryTxHash(executed.x402RegistryTxHash ?? null);
+        setX402RegistryError(executed.x402RegistryError ?? null);
         const finalAnswer = buildFinalAnswer(latest);
         setMessages((prev) => [
           ...prev,
@@ -369,6 +373,7 @@ export function DashboardChat() {
                 const r =
                   (task as any)?.x402Registry?.txHash ||
                   (task as any)?.x402RegistryTxHash ||
+                  x402RegistryTxHash ||
                   null;
                 if (!r) return "-";
                 const href = `https://testnet.snowtrace.io/tx/${r}`;
@@ -385,6 +390,15 @@ export function DashboardChat() {
                 );
               })()}
             </li>
+            {(() => {
+              const err =
+                (task as any)?.x402Registry?.error || (task as any)?.x402RegistryError || x402RegistryError;
+              if (!err) return null;
+              const userErr = String(err).includes("Unauthorized")
+                ? "Configuration issue: registry registrar does not match service wallet."
+                : "Registry attestation unavailable for this run.";
+              return <li className="rounded-lg bg-black/20 p-2.5 text-amber-300">X402 note: {userErr}</li>;
+            })()}
           </ul>
         </div>
 

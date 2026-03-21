@@ -15,6 +15,7 @@ export type BackendTaskRecord = {
   status: string;
   error?: string | null;
   settlement?: { txHash?: string; blockNumber?: number } | null;
+  x402Registry?: { txHash?: string; blockNumber?: number; error?: string } | null;
   subtasks?: Record<
     string,
     {
@@ -30,6 +31,8 @@ export type ExecuteTaskResponse = {
   chainTaskId: string;
   status: string;
   settlementTxHash?: string;
+  x402RegistryTxHash?: string | null;
+  x402RegistryError?: string | null;
   task?: BackendTaskRecord;
   error?: string;
 };
