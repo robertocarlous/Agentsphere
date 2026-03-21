@@ -8,6 +8,75 @@ import { parseAbi } from "viem";
 
 type ChatMessage = { role: "user" | "assistant"; text: string };
 
+function renderTextWithLinks(text: string) {
+  const urlRegex = /(https?:\/\/[^\s]+)/g;
+  const lines = text.split("\n");
+  return lines.map((line, idx) => {
+    const parts = line.split(urlRegex);
+    return (
+      <p key={`line-${idx}`} className="whitespace-pre-wrap">
+        {parts.map((part, i) => {
+          if (/^https?:\/\//.test(part)) {
+            const label = formatLinkLabel(part);
+            return (
+              <a
+                key={`part-${idx}-${i}`}
+                href={part}
+                target="_blank"
+                rel="noreferrer"
+                className="text-indigo-300 underline underline-offset-2 hover:text-indigo-200"
+              >
+                {label}
+              </a>
+            );
+          }
+          return <span key={`part-${idx}-${i}`}>{part}</span>;
+        })}
+      </p>
+    );
+  });
+}
+
+function formatLinkLabel(url: string): string {
+  const txMatch = url.match(/\/tx\/(0x[a-fA-F0-9]{64})$/);
+  if (txMatch) {
+    const h = txMatch[1];
+    return `${h.slice(0, 8)}...${h.slice(-6)}`;
+  }
+  return url;
+}
+
+function buildAgentRegistrationMessage(chat: {
+  reply?: string;
+  intent?: string;
+  data?: unknown;
+}): string {
+  if (chat.intent !== "register_agent" || !chat.data || typeof chat.data !== "object") {
+    return chat.reply || "No response.";
+  }
+  const data = chat.data as {
+    ok?: boolean;
+    message?: string;
+    agentId?: string;
+    name?: string;
+    skill?: string;
+    pricePerTask?: string;
+    wallet?: string;
+    txHash?: string;
+  };
+  if (!data.ok) return chat.reply || "Agent registration failed.";
+  const txUrl = data.txHash ? `https://testnet.snowtrace.io/tx/${data.txHash}` : null;
+  return [
+    data.message || "Agent registered on-chain.",
+    `Agent ID: ${data.agentId ?? "-"}`,
+    `Name: ${data.name ?? "-"}`,
+    `Skill: ${data.skill ?? "-"}`,
+    `Price per task: ${data.pricePerTask ?? "-"}`,
+    `Wallet: ${data.wallet ?? "-"}`,
+    txUrl ? `Transaction: ${txUrl}` : "Transaction: -",
+  ].join("\n");
+}
+
 function buildFinalAnswer(task: BackendTaskRecord): string | null {
   const subtasks = task.subtasks ?? {};
   const research = subtasks.research?.output as { research?: string } | undefined;
@@ -108,7 +177,7 @@ export function DashboardChat() {
           message: prompt.trim(),
           wallet_address: address,
         });
-        setMessages((prev) => [...prev, { role: "assistant", text: chat.reply || "No response." }]);
+        setMessages((prev) => [...prev, { role: "assistant", text: buildAgentRegistrationMessage(chat) }]);
       } else {
         if (!address) {
           setMessages((prev) => [
@@ -206,7 +275,7 @@ export function DashboardChat() {
                 m.role === "user" ? "ml-auto bg-indigo-500/30 text-indigo-50" : "bg-white/10 text-slate-100"
               }`}
             >
-              {m.text}
+              {renderTextWithLinks(m.text)}
             </div>
           ))}
         </div>
