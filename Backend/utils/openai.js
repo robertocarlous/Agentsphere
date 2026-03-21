@@ -66,7 +66,12 @@ function parseJsonLoose(content) {
   }
 }
 
-async function callGeminiJSON({ system, user, model, temperature = 0.3 }) {
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Single Gemini HTTP call (no retry). */
+async function callGeminiJSONOnce({ system, user, model, temperature = 0.3 }) {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
     throw new Error("Missing GEMINI_API_KEY");
@@ -101,8 +106,12 @@ async function callGeminiJSON({ system, user, model, temperature = 0.3 }) {
     const hint =
       res.status === 404
         ? " (Model not found — set GEMINI_MODEL to a current id, e.g. gemini-2.5-flash or gemini-flash-latest.)"
-        : "";
-    throw new Error(`Gemini request failed: ${res.status} ${res.statusText} ${text}${hint}`.trim());
+        : res.status === 429
+          ? " (Rate limit / quota — enable billing or wait; see https://ai.google.dev/gemini-api/docs/rate-limits )"
+          : "";
+    const err = new Error(`Gemini request failed: ${res.status} ${res.statusText} ${text}${hint}`.trim());
+    err.statusCode = res.status;
+    throw err;
   }
 
   const data = await res.json();
@@ -114,6 +123,44 @@ async function callGeminiJSON({ system, user, model, temperature = 0.3 }) {
   }
 
   return parseJsonLoose(textOut);
+}
+
+/**
+ * Retries on 429 (burst / per-minute). Daily free-tier caps still require billing or waiting until reset.
+ */
+async function callGeminiJSON(args) {
+  const maxAttempts = Math.max(1, Number(process.env.GEMINI_MAX_RETRIES || 5));
+  const baseMs = Math.max(500, Number(process.env.GEMINI_RETRY_BASE_MS || 3500));
+
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await callGeminiJSONOnce(args);
+    } catch (e) {
+      lastErr = e;
+      const status = e?.statusCode;
+      const msg = e?.message || "";
+      const isRateLimited =
+        status === 429 ||
+        msg.includes("429") ||
+        msg.includes("RESOURCE_EXHAUSTED") ||
+        msg.includes("Too Many Requests");
+      if (!isRateLimited || attempt === maxAttempts) {
+        if (isRateLimited && attempt === maxAttempts) {
+          console.warn(
+            "[llm] Gemini still rate-limited after retries — check quota/billing: https://ai.google.dev/gemini-api/docs/rate-limits",
+          );
+        }
+        throw e;
+      }
+      const delayMs = Math.min(90_000, baseMs * 2 ** (attempt - 1));
+      console.warn(
+        `[llm] Gemini rate limited (attempt ${attempt}/${maxAttempts}), waiting ${delayMs}ms before retry…`,
+      );
+      await sleep(delayMs);
+    }
+  }
+  throw lastErr;
 }
 
 /**
