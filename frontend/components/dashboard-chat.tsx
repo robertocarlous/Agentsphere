@@ -363,6 +363,28 @@ export function DashboardChat() {
                 );
               })()}
             </li>
+            <li className="rounded-lg bg-black/20 p-2.5">
+              X402 Registry:{" "}
+              {(() => {
+                const r =
+                  (task as any)?.x402Registry?.txHash ||
+                  (task as any)?.x402RegistryTxHash ||
+                  null;
+                if (!r) return "-";
+                const href = `https://testnet.snowtrace.io/tx/${r}`;
+                const label = `${String(r).slice(0, 10)}...${String(r).slice(-8)}`;
+                return (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-300 underline underline-offset-2 hover:text-indigo-200"
+                  >
+                    {label}
+                  </a>
+                );
+              })()}
+            </li>
           </ul>
         </div>
 
