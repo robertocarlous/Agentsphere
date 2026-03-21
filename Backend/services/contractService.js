@@ -18,6 +18,14 @@ const AGENT_AGENT_TUPLE =
 const AGENT_REGISTRY_ABI = [
   `function getAgent(uint256 agentId) view returns (${AGENT_AGENT_TUPLE})`,
   "function isAgentActive(uint256 agentId) view returns (bool)",
+  "function registerAgent(string name, string skill, uint256 pricePerTask) returns (uint256 agentId)",
+  "function updateAgent(uint256 agentId, string name, string skill, uint256 pricePerTask, bool active) external",
+  "event AgentReputationUpdated(uint256 indexed agentId, uint256 reputationScore)",
+  "event AgentTaskOutcomeRecorded(uint256 indexed agentId, bool successful, uint256 payoutAmount, uint256 qualityScoreBps, uint256 updatedReputationScore)",
+];
+
+const AGENT_REGISTERED_EVENT = [
+  "event AgentRegistered(uint256 indexed agentId, address indexed wallet, string name, string skill, uint256 pricePerTask)",
 ];
 
 function getRpcUrl() {
@@ -38,6 +46,23 @@ function getSigner() {
   return new ethers.Wallet(privateKey, provider);
 }
 
+/** Wallet that will own new agents on-chain (msg.sender for registerAgent). Defaults to PRIVATE_KEY. */
+function getRegistrationSigner() {
+  const rpcUrl = getRpcUrl();
+  const privateKey = (
+    process.env.REGISTER_AGENT_PRIVATE_KEY ||
+    process.env.PRIVATE_KEY ||
+    ""
+  ).trim();
+  if (!rpcUrl || !privateKey) {
+    throw new Error(
+      "Missing FUJI_RPC_URL (or RPC_URL) and REGISTER_AGENT_PRIVATE_KEY or PRIVATE_KEY",
+    );
+  }
+  const provider = new ethers.JsonRpcProvider(rpcUrl, getChainId());
+  return new ethers.Wallet(privateKey, provider);
+}
+
 function getTaskManager() {
   const address = process.env.TASK_MANAGER_ADDRESS || "";
   if (!address) {
@@ -52,6 +77,14 @@ function getAgentRegistry() {
     throw new Error("Missing AGENT_REGISTRY_ADDRESS");
   }
   return new ethers.Contract(address, AGENT_REGISTRY_ABI, getSigner());
+}
+
+function getAgentRegistryForRegistration() {
+  const address = process.env.AGENT_REGISTRY_ADDRESS || "";
+  if (!address) {
+    throw new Error("Missing AGENT_REGISTRY_ADDRESS");
+  }
+  return new ethers.Contract(address, AGENT_REGISTRY_ABI, getRegistrationSigner());
 }
 
 /**
@@ -162,6 +195,186 @@ function makeX402PaymentRef(networkLabel, paymentId) {
   return ethers.id(raw);
 }
 
+/**
+ * Register a new agent on AgentRegistry. The signing wallet becomes the agent's on-chain `wallet`.
+ * @param {{ name: string, skill: string, pricePerTask: bigint|number|string }} params
+ */
+async function registerAgentOnChain({ name, skill, pricePerTask }) {
+  const reg = getAgentRegistryForRegistration();
+  const signer = getRegistrationSigner();
+  const price = BigInt(pricePerTask);
+  if (price <= 0n) {
+    throw new Error("pricePerTask must be positive");
+  }
+
+  const tx = await reg.registerAgent(name, skill, price);
+  const receipt = await tx.wait(1);
+  const addr = (process.env.AGENT_REGISTRY_ADDRESS || "").trim().toLowerCase();
+
+  const iface = new ethers.Interface(AGENT_REGISTERED_EVENT);
+  for (const log of receipt.logs) {
+    if (log.address.toLowerCase() !== addr) continue;
+    try {
+      const parsed = iface.parseLog(log);
+      if (parsed && parsed.name === "AgentRegistered") {
+        return {
+          agentId: parsed.args.agentId.toString(),
+          wallet: parsed.args.wallet,
+          name: parsed.args.name,
+          skill: parsed.args.skill,
+          pricePerTask: parsed.args.pricePerTask.toString(),
+          signerAddress: signer.address,
+          txHash: tx.hash,
+          blockNumber: receipt.blockNumber,
+        };
+      }
+    } catch {
+      /* not this log */
+    }
+  }
+
+  throw new Error("registerAgent: AgentRegistered event not found in receipt");
+}
+
+function formatParsedLog(parsed) {
+  const row = { event: parsed.name };
+  for (const input of parsed.fragment.inputs) {
+    const key = input.name;
+    let v = parsed.args[key];
+    if (typeof v === "bigint") v = v.toString();
+    row[key] = v;
+  }
+  return row;
+}
+
+/**
+ * Full Agent struct + reliable `active` (via isAgentActive when available).
+ * @param {bigint|number|string} agentId
+ */
+async function getAgentFullOnChain(agentId) {
+  const address = (process.env.AGENT_REGISTRY_ADDRESS || "").trim();
+  if (!address) {
+    throw new Error("Missing AGENT_REGISTRY_ADDRESS");
+  }
+  const provider = getSigner().provider;
+  const code = await provider.getCode(address);
+  if (!code || code === "0x") {
+    throw new Error(`No contract bytecode at AGENT_REGISTRY_ADDRESS=${address}`);
+  }
+
+  const regRead = new ethers.Contract(address, AGENT_REGISTRY_ABI, provider);
+  const agent = await regRead.getAgent.staticCall(BigInt(agentId));
+  let active = Boolean(agent.active);
+  try {
+    active = Boolean(await regRead.isAgentActive.staticCall(BigInt(agentId)));
+  } catch {
+    /* use struct */
+  }
+
+  return {
+    id: agent.id.toString(),
+    wallet: agent.wallet,
+    name: agent.name,
+    skill: agent.skill,
+    pricePerTask: agent.pricePerTask.toString(),
+    completedTasks: agent.completedTasks.toString(),
+    reputationScore: agent.reputationScore.toString(),
+    active,
+  };
+}
+
+/**
+ * @param {{ agentId: bigint|number|string, name: string, skill: string, pricePerTask: bigint|number|string, active: boolean }} params
+ */
+async function updateAgentOnChain({ agentId, name, skill, pricePerTask, active }) {
+  const reg = getAgentRegistryForRegistration();
+  const signer = getRegistrationSigner();
+  const price = BigInt(pricePerTask);
+  if (price <= 0n) {
+    throw new Error("pricePerTask must be positive");
+  }
+
+  const tx = await reg.updateAgent(BigInt(agentId), name, skill, price, Boolean(active));
+  const receipt = await tx.wait(1);
+  return {
+    agentId: String(agentId),
+    signerAddress: signer.address,
+    txHash: tx.hash,
+    blockNumber: receipt.blockNumber,
+  };
+}
+
+const DEFAULT_EVENT_LOG_RANGE = 50_000;
+
+/**
+ * Query AgentReputationUpdated / AgentTaskOutcomeRecorded for one agent (indexed by agentId).
+ * @param {bigint|number|string} agentId
+ * @param {{ fromBlock?: number, toBlock?: number|string, types?: 'reputation'|'outcome'|'all' }} opts
+ */
+async function queryAgentRegistryEvents(agentId, opts = {}) {
+  const address = (process.env.AGENT_REGISTRY_ADDRESS || "").trim();
+  if (!address) {
+    throw new Error("Missing AGENT_REGISTRY_ADDRESS");
+  }
+
+  const provider = getSigner().provider;
+  const reg = new ethers.Contract(address, AGENT_REGISTRY_ABI, provider);
+  const id = BigInt(agentId);
+  const types = opts.types || "all";
+
+  const latest = await provider.getBlockNumber();
+  let toBlock = opts.toBlock;
+  if (toBlock === undefined || toBlock === "latest") {
+    toBlock = latest;
+  } else {
+    toBlock = Number(toBlock);
+  }
+
+  const maxRange = Number(process.env.AGENT_EVENT_LOG_MAX_RANGE || DEFAULT_EVENT_LOG_RANGE);
+  let fromBlock = opts.fromBlock !== undefined ? Number(opts.fromBlock) : Math.max(0, toBlock - maxRange);
+  if (toBlock - fromBlock > maxRange) {
+    fromBlock = Math.max(0, toBlock - maxRange);
+  }
+
+  const iface = reg.interface;
+  const out = { reputationUpdated: [], taskOutcomeRecorded: [] };
+
+  if (types === "all" || types === "reputation") {
+    const filter = reg.filters.AgentReputationUpdated(id);
+    const logs = await reg.queryFilter(filter, fromBlock, toBlock);
+    for (const log of logs) {
+      const parsed = iface.parseLog(log);
+      out.reputationUpdated.push({
+        ...formatParsedLog(parsed),
+        blockNumber: log.blockNumber,
+        transactionHash: log.transactionHash,
+        logIndex: log.index,
+      });
+    }
+  }
+
+  if (types === "all" || types === "outcome") {
+    const filter = reg.filters.AgentTaskOutcomeRecorded(id);
+    const logs = await reg.queryFilter(filter, fromBlock, toBlock);
+    for (const log of logs) {
+      const parsed = iface.parseLog(log);
+      out.taskOutcomeRecorded.push({
+        ...formatParsedLog(parsed),
+        blockNumber: log.blockNumber,
+        transactionHash: log.transactionHash,
+        logIndex: log.index,
+      });
+    }
+  }
+
+  return {
+    agentId: id.toString(),
+    fromBlock,
+    toBlock,
+    ...out,
+  };
+}
+
 /** Optional: ensure backend signer matches TaskManager.orchestrator() */
 async function assertSignerIsOrchestrator() {
   const tm = getTaskManager();
@@ -183,11 +396,17 @@ module.exports = {
   getRpcUrl,
   getChainId,
   getSigner,
+  getRegistrationSigner,
   getTaskManager,
   getAgentRegistry,
+  getAgentRegistryForRegistration,
   preflightCheck,
   settleTaskFromBackend,
   getAgentOnChain,
+  getAgentFullOnChain,
+  registerAgentOnChain,
+  updateAgentOnChain,
+  queryAgentRegistryEvents,
   makeX402PaymentRef,
   assertSignerIsOrchestrator,
 };

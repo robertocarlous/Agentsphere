@@ -58,9 +58,45 @@ curl -s -X POST "http://localhost:8080/api/tasks/execute" \
 curl -s "http://localhost:8080/api/tasks/execute/1"
 ```
 
+**Register an agent on-chain** (`AgentRegistry.registerAgent`) — signs with `REGISTER_AGENT_PRIVATE_KEY` if set, otherwise `PRIVATE_KEY`. The signing address becomes the agent’s on-chain `wallet`. **No auth** on this route yet; do not expose publicly without a gateway or secret.
+
+```bash
+curl -s -X POST "http://localhost:8080/api/agents/register" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Research Bot","skill":"research","pricePerTask":150000}'
+```
+
+Response includes `agentId`, `txHash`, and `signerAddress`. Point `AGENT_ID_*` at new ids or call the pipeline with matching env.
+
+**Read agent (full struct)** — `getAgent` on-chain:
+
+```bash
+curl -s "http://localhost:8080/api/agents/1"
+```
+
+**Update agent** — `updateAgent` (same signer rules as register; must satisfy contract access control):
+
+```bash
+curl -s -X PUT "http://localhost:8080/api/agents/1" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Research Bot","skill":"research","pricePerTask":150000,"active":true}'
+```
+
+**Agent events (indexed logs)** — `AgentReputationUpdated` + `AgentTaskOutcomeRecorded` for this `agentId` (default: last ~50k blocks; cap via `AGENT_EVENT_LOG_MAX_RANGE` in `.env`):
+
+```bash
+curl -s "http://localhost:8080/api/agents/1/events?types=all"
+# types=reputation | outcome | all
+# optional: &fromBlock=53000000&toBlock=53050000
+```
+
 ## Endpoints
 
 - `GET /api/health`
+- `POST /api/agents/register` — body: `{ "name": string, "skill": string, "pricePerTask": number | string }` (raw price units)
+- `GET /api/agents/:agentId` — full registry record (`getAgent` + `active`)
+- `PUT /api/agents/:agentId` — body: `{ "name", "skill", "pricePerTask", "active" }` (`updateAgent`)
+- `GET /api/agents/:agentId/events` — query: `types`, `fromBlock`, `toBlock`
 - `POST /api/tasks/execute` — body: `{ "chainTaskId": number, "prompt": string }`
 - `GET /api/tasks/execute/:chainTaskId`
 
