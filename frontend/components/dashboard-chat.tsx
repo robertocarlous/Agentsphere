@@ -204,7 +204,7 @@ export function DashboardChat() {
         }
 
         const parsedBudget = BigInt(Number(budget || "0"));
-        if (parsedBudget <= 0n) {
+        if (parsedBudget <= BigInt(0)) {
           setMessages((prev) => [...prev, { role: "assistant", text: "Budget must be greater than 0." }]);
           return;
         }

@@ -160,7 +160,7 @@ export async function POST(request: Request) {
       }
     } else if (content?.tool && isWriteTool(content.tool)) {
       const intent = buildTransactionIntent(content.tool, content.args || {});
-      if (intent) transactionRequest = intent;
+      if (isValidTransactionIntent(intent)) transactionRequest = intent;
       lastText = "I prepared a transaction intent; check your wallet or UI to proceed.";
     } else {
       lastText =
@@ -195,6 +195,16 @@ function safeParseJson(s: unknown): unknown {
   } catch {
     return { raw: s };
   }
+}
+
+function isValidTransactionIntent(
+  value: unknown,
+): value is { action: "deposit" | "withdraw"; amount_usdm: number } {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as { action?: unknown; amount_usdm?: unknown };
+  const actionOk = obj.action === "deposit" || obj.action === "withdraw";
+  const amountOk = typeof obj.amount_usdm === "number" && Number.isFinite(obj.amount_usdm);
+  return actionOk && amountOk;
 }
 
 function isRegistrationIntent(message: string): boolean {
