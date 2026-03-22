@@ -16,6 +16,7 @@ if (fs.existsSync(envPath)) {
   require("dotenv").config();
 }
 
+const { ethers } = require("ethers");
 const {
   getRpcUrl,
   getChainId,
@@ -25,6 +26,8 @@ const {
   getAgentOnChain,
   assertSignerIsOrchestrator,
 } = require("../services/contractService");
+
+const X402_REGISTRAR_ABI = ["function registrar() view returns (address)"];
 
 async function main() {
   console.log("=== AgentSphere integration smoke ===\n");
@@ -71,6 +74,25 @@ async function main() {
   if (process.env.VERIFY_ORCHESTRATOR === "true") {
     await assertSignerIsOrchestrator();
     console.log("OK: assertSignerIsOrchestrator passed");
+  }
+
+  const x402Addr = (process.env.X402_PAYMENT_REGISTRY_ADDRESS || "").trim();
+  if (x402Addr) {
+    try {
+      const x402 = new ethers.Contract(x402Addr, X402_REGISTRAR_ABI, signer);
+      const reg = await x402.registrar();
+      console.log("OK: X402PaymentRegistry.registrar() =", reg);
+      if (reg.toLowerCase() !== signer.address.toLowerCase()) {
+        console.error("FAIL: PRIVATE_KEY address must equal X402 registrar() for recordPayments");
+        process.exit(1);
+      }
+      console.log("OK: Signer matches X402 registrar (x402 integration can record)");
+    } catch (e) {
+      console.error("FAIL: X402 registrar check:", e.message);
+      process.exit(1);
+    }
+  } else {
+    console.warn("WARN: X402_PAYMENT_REGISTRY_ADDRESS unset — x402 registry calls are skipped");
   }
 
   const idMap = {
